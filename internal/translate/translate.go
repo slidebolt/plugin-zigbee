@@ -104,22 +104,36 @@ func status(reachability hostapi.Reachability) *domain.ResourceStatus {
 	return result
 }
 
+// withTransition adds the light fade time (milliseconds, as in the domain
+// command) to the zigbee-host parameters. zigbee-host sends it to the bulb as
+// the ZCL transition time; without it the bulb changes instantly.
+func withTransition(parameters map[string]any, transition *int) map[string]any {
+	if transition == nil {
+		return parameters
+	}
+	if parameters == nil {
+		parameters = map[string]any{}
+	}
+	parameters["transition"] = *transition
+	return parameters
+}
+
 func Command(cmd any) (string, map[string]any, error) {
 	switch c := cmd.(type) {
 	case domain.LightTurnOn:
 		return "turn_on", nil, nil
 	case domain.LightTurnOff:
-		return "turn_off", nil, nil
+		return "turn_off", withTransition(nil, c.Transition), nil
 	case domain.LightSetBrightness:
-		return "set_brightness", map[string]any{"brightness": c.Brightness}, nil
+		return "set_brightness", withTransition(map[string]any{"brightness": c.Brightness}, c.Transition), nil
 	case domain.LightSetColorTemp:
-		return "set_color_temp", map[string]any{"temperature": c.Mireds, "brightness": c.Brightness}, nil
+		return "set_color_temp", withTransition(map[string]any{"temperature": c.Mireds, "brightness": c.Brightness}, c.Transition), nil
 	case domain.LightSetRGB:
-		return "set_rgb", map[string]any{"r": c.R, "g": c.G, "b": c.B, "brightness": c.Brightness}, nil
+		return "set_rgb", withTransition(map[string]any{"r": c.R, "g": c.G, "b": c.B, "brightness": c.Brightness}, c.Transition), nil
 	case domain.LightSetHS:
-		return "set_hs", map[string]any{"hue": c.Hue, "saturation": c.Saturation, "brightness": c.Brightness}, nil
+		return "set_hs", withTransition(map[string]any{"hue": c.Hue, "saturation": c.Saturation, "brightness": c.Brightness}, c.Transition), nil
 	case domain.LightSetXY:
-		return "set_xy", map[string]any{"x": c.X, "y": c.Y, "brightness": c.Brightness}, nil
+		return "set_xy", withTransition(map[string]any{"x": c.X, "y": c.Y, "brightness": c.Brightness}, c.Transition), nil
 	case domain.LightSetEffect:
 		return "set_effect", map[string]any{"effect": c.Effect}, nil
 	case domain.SwitchTurnOn:

@@ -99,3 +99,42 @@ func TestDeviceDiagnosticsUseGenericDomainEntities(t *testing.T) {
 		t.Fatalf("diagnostic=%#v", entities[2].State)
 	}
 }
+
+func TestLightCommandsCarryTransition(t *testing.T) {
+	fade := 1500
+	cases := []struct {
+		cmd    any
+		action string
+	}{
+		{domain.LightTurnOff{Transition: &fade}, "turn_off"},
+		{domain.LightSetBrightness{Brightness: 90, Transition: &fade}, "set_brightness"},
+		{domain.LightSetColorTemp{Mireds: 250, Transition: &fade}, "set_color_temp"},
+		{domain.LightSetRGB{R: 255, Transition: &fade}, "set_rgb"},
+		{domain.LightSetHS{Hue: 300, Saturation: 80, Transition: &fade}, "set_hs"},
+		{domain.LightSetXY{X: 0.3, Y: 0.3, Transition: &fade}, "set_xy"},
+	}
+	for _, tc := range cases {
+		action, parameters, err := Command(tc.cmd)
+		if err != nil {
+			t.Fatalf("%T: %v", tc.cmd, err)
+		}
+		if action != tc.action {
+			t.Fatalf("%T: action %q, want %q", tc.cmd, action, tc.action)
+		}
+		if parameters["transition"] != fade {
+			t.Fatalf("%T: transition %v, want %d", tc.cmd, parameters["transition"], fade)
+		}
+	}
+}
+
+func TestLightCommandsOmitTransitionWhenUnset(t *testing.T) {
+	for _, cmd := range []any{domain.LightTurnOff{}, domain.LightSetRGB{R: 255}, domain.LightSetBrightness{Brightness: 10}} {
+		_, parameters, err := Command(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := parameters["transition"]; ok {
+			t.Fatalf("%T: unexpected transition %v", cmd, parameters["transition"])
+		}
+	}
+}
