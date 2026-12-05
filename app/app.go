@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,12 +39,19 @@ type App struct {
 	mu       sync.RWMutex
 	snapshot hostapi.Snapshot
 	devices  map[string]hostapi.Device
+
+	// lastSaved holds the JSON last written to storage per key, so records
+	// that did not change are not saved (and re-published) again. One host
+	// event used to re-save the device and every entity it owns.
+	saveMu    sync.Mutex
+	lastSaved map[string][]byte
 }
 
 func New() *App {
 	return &App{
-		devices:  map[string]hostapi.Device{},
-		snapshot: hostapi.Snapshot{Pairing: hostapi.Pairing{DurationSeconds: 60}},
+		devices:   map[string]hostapi.Device{},
+		snapshot:  hostapi.Snapshot{Pairing: hostapi.Pairing{DurationSeconds: 60}},
+		lastSaved: map[string][]byte{},
 	}
 }
 
@@ -189,13 +197,18 @@ func (a *App) applySnapshot(snapshot hostapi.Snapshot) error {
 		a.devices[device.ID] = device
 	}
 	a.mu.Unlock()
+	// A snapshot follows a (re)connect: write everything once, whatever was
+	// saved before, so storage matches the host again.
+	a.saveMu.Lock()
+	a.lastSaved = map[string][]byte{}
+	a.saveMu.Unlock()
 	coordinator, coordinatorEntities := translate.Coordinator(snapshot)
 	coordinator.Entities = coordinatorEntities
-	if err := a.store.Save(coordinator); err != nil {
+	if err := a.saveIfChanged(coordinator); err != nil {
 		return err
 	}
 	for _, entity := range coordinatorEntities {
-		if err := a.store.Save(entity); err != nil {
+		if err := a.saveIfChanged(entity); err != nil {
 			return err
 		}
 	}
@@ -222,14 +235,36 @@ func (a *App) saveDevice(device hostapi.Device) error {
 	}
 	dev.SecurityGroups = groups
 	dev.Entities = publicEntities(entities)
-	if err := a.store.Save(dev); err != nil {
+	if err := a.saveIfChanged(dev); err != nil {
 		return err
 	}
 	for _, entity := range entities {
-		if err := a.store.Save(entity); err != nil {
+		if err := a.saveIfChanged(entity); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+// saveIfChanged saves v unless it is identical to what this plugin last saved
+// under the same key. Every Save is a file write and a state.changed publish
+// to all subscribers, so unchanged records are skipped.
+func (a *App) saveIfChanged(v storage.Keyed) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	key := v.Key()
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
+	if prev, ok := a.lastSaved[key]; ok && bytes.Equal(prev, data) {
+		return nil
+	}
+	if err := a.store.Save(v); err != nil {
+		delete(a.lastSaved, key)
+		return err
+	}
+	a.lastSaved[key] = data
 	return nil
 }
 
@@ -346,11 +381,11 @@ func (a *App) applyEvent(event hostapi.Event) error {
 func (a *App) saveCoordinator(snapshot hostapi.Snapshot) error {
 	device, entities := translate.Coordinator(snapshot)
 	device.Entities = entities
-	if err := a.store.Save(device); err != nil {
+	if err := a.saveIfChanged(device); err != nil {
 		return err
 	}
 	for _, entity := range entities {
-		if err := a.store.Save(entity); err != nil {
+		if err := a.saveIfChanged(entity); err != nil {
 			return err
 		}
 	}

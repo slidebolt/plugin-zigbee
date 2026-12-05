@@ -233,3 +233,84 @@ func deviceRemovedEvent(t *testing.T, deviceID string) hostapi.Event {
 	}
 	return hostapi.Event{Type: "device.removed", Data: data}
 }
+
+// countingStore counts Save calls per key.
+type countingStore struct {
+	fakeStore
+	saves map[string]int
+}
+
+func (s *countingStore) Save(v storage.Keyed) error {
+	if s.saves == nil {
+		s.saves = map[string]int{}
+	}
+	s.saves[v.Key()]++
+	return s.fakeStore.Save(v)
+}
+
+func lightPatchEvent(t *testing.T, revision int64, patch map[string]any) hostapi.Event {
+	t.Helper()
+	data, err := json.Marshal(struct {
+		DeviceID    string         `json:"deviceId"`
+		ComponentID string         `json:"componentId"`
+		Revision    int64          `json:"revision"`
+		Patch       map[string]any `json:"patch"`
+	}{DeviceID: "0x1", ComponentID: "default-light", Revision: revision, Patch: patch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hostapi.Event{Type: "component.state_changed", Data: data}
+}
+
+func TestComponentStateChangedSavesOnlyChangedRecords(t *testing.T) {
+	store := &countingStore{}
+	app := New()
+	app.store = store
+	device := testLightDevice("0x1")
+	device.Network = &hostapi.NetworkObservation{Role: "router"}
+	data, err := json.Marshal(device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.applyEvent(hostapi.Event{Type: "device.upserted", Data: data}); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.saves) < 4 {
+		t.Fatalf("initial upsert saved %v, want device and all entities", store.saves)
+	}
+	store.saves = nil
+
+	if err := app.applyEvent(lightPatchEvent(t, 2, map[string]any{"brightness": float64(80)})); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{"plugin-zigbee.0x1": 1, "plugin-zigbee.0x1.default-light": 1}
+	if len(store.saves) != len(want) || store.saves["plugin-zigbee.0x1"] != 1 || store.saves["plugin-zigbee.0x1.default-light"] != 1 {
+		t.Fatalf("component change saved %v, want %v", store.saves, want)
+	}
+	store.saves = nil
+
+	// The same value again (e.g. a read-back confirming it) saves nothing.
+	if err := app.applyEvent(lightPatchEvent(t, 3, map[string]any{"brightness": float64(80)})); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.saves) != 0 {
+		t.Fatalf("unchanged component saved %v, want nothing", store.saves)
+	}
+}
+
+func TestSnapshotResavesEverything(t *testing.T) {
+	store := &countingStore{}
+	app := New()
+	app.store = store
+	snapshot := hostapi.Snapshot{Devices: []hostapi.Device{testLightDevice("0x1")}}
+	if err := app.applySnapshot(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	first := store.saves["plugin-zigbee.0x1.default-light"]
+	if err := app.applySnapshot(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.saves["plugin-zigbee.0x1.default-light"]; got != first+1 {
+		t.Fatalf("second snapshot saves of light = %d, want %d", got, first+1)
+	}
+}
